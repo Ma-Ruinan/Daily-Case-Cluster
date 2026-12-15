@@ -182,9 +182,10 @@ def collect(
             encoded = raw.encode("utf-8")
             offset = spool.tell()
             spool.write(encoded)
+            features = content if len(content) <= 760 else content[:540] + "\n" + content[-220:]
             traces[trace_id] = Request(
                 trace_id, row["session_id"], row["res.user.name"], row["start_time"],
-                message_id, is_root, category, content[:700], offset, len(encoded),
+                message_id, is_root, category, features, offset, len(encoded),
             )
 
     requests: list[Request] = []
@@ -206,4 +207,7 @@ def collect(
         ):
             requests[previous] = request
     apply_session_context(requests, taxonomy)
+    for request in requests:
+        if request.category == taxonomy.fallback:
+            request.category = taxonomy.classify_secondary(request.features)
     return requests, counts, total

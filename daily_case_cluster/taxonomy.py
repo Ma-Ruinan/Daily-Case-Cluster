@@ -45,12 +45,17 @@ class Taxonomy:
         )
         self.skills = config.get("skills", {})
         self.attachment_category = config.get("attachment_category", self.fallback)
+        self.secondary_rules = tuple(
+            (entry["category"], tuple(re.compile(pattern, re.I) for pattern in entry["patterns"]))
+            for entry in config.get("secondary_rules", ())
+        )
         normalized_names = tuple(unicodedata.normalize("NFKC", name) for name in self.names)
         if len({name.casefold() for name in normalized_names}) != len(self.names):
             raise ValueError("类别名称必须唯一")
         configured = {
             self.fallback, self.attachment_category,
             *(item.category for item in self.templates), *self.skills.values(),
+            *(name for name, _ in self.secondary_rules),
         }
         if configured - set(self.names):
             raise ValueError("请检查类别配置中的引用")
@@ -63,6 +68,13 @@ class Taxonomy:
     def has_action(self, category: str, body: str) -> bool:
         entry = self.by_name[category]
         return any(pattern.search(body) for pattern in (*entry.rules, *entry.priority))
+
+    def classify_secondary(self, body: str) -> str:
+        return next(
+            (name for name, patterns in self.secondary_rules
+             if any(pattern.search(body) for pattern in patterns)),
+            self.fallback,
+        )
 
     def classify(self, body: str, skill: str) -> tuple[str, str | None]:
         """Return the category and a feature override for recognized templates."""
