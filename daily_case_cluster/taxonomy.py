@@ -1,5 +1,6 @@
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
@@ -37,21 +38,31 @@ class Taxonomy:
             for entry in config["categories"]
         )
         self.names = tuple(category.name for category in self.categories)
+        self.by_name = {category.name: category for category in self.categories}
         self.templates = tuple(
             Template(re.compile(entry["pattern"], re.I), entry["category"], entry.get("kinds", {}))
             for entry in config.get("templates", ())
         )
         self.skills = config.get("skills", {})
-        if len({name.casefold() for name in self.names}) != len(self.names):
+        self.attachment_category = config.get("attachment_category", self.fallback)
+        normalized_names = tuple(unicodedata.normalize("NFKC", name) for name in self.names)
+        if len({name.casefold() for name in normalized_names}) != len(self.names):
             raise ValueError("类别名称必须唯一")
-        configured = {self.fallback, *(item.category for item in self.templates), *self.skills.values()}
+        configured = {
+            self.fallback, self.attachment_category,
+            *(item.category for item in self.templates), *self.skills.values(),
+        }
         if configured - set(self.names):
-            raise ValueError("请检查兜底类别和模板类别是否已定义")
-        for name in self.names:
-            if not 1 <= len(name) <= 31 or re.search(r"[\[\]:*?/\\]", name) or (
-                name.strip("' ") != name or name.casefold() in {"history", "总览"}
+            raise ValueError("请检查类别配置中的引用")
+        for name, normalized in zip(self.names, normalized_names, strict=True):
+            if not 1 <= len(name) <= 31 or re.search(r"[\[\]:*?/\\]", normalized) or (
+                normalized.strip("' ") != normalized or normalized.casefold() in {"history", "总览"}
             ):
                 raise ValueError(f"无效的 Excel 类别名称：{name!r}")
+
+    def has_action(self, category: str, body: str) -> bool:
+        entry = self.by_name[category]
+        return any(pattern.search(body) for pattern in (*entry.rules, *entry.priority))
 
     def classify(self, body: str, skill: str) -> tuple[str, str | None]:
         """Return the category and a feature override for recognized templates."""

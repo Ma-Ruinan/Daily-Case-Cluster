@@ -3,6 +3,7 @@ import re
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import BinaryIO
 
@@ -32,6 +33,13 @@ TOOL_TRANSCRIPT = re.compile(r"\bCalled the [\w.-]+ tool with the following inpu
 SCHEDULED_RUN = re.compile(
     r"本次执行开始于\s*20\d{2}[-/]\d{1,2}[-/]\d{1,2}[^。]{0,48}。"
     r"以上是历史执行记录，请把本次视为一次新的任务执行。"
+)
+FOLLOWUP = re.compile(
+    r"^(?:请|帮我|麻烦)?(?:把|将)?(?:这(?:个|里|一[行列项处段页])|那(?:个|里|一[行列项处段页])"
+    r"|(?:第\s*[一二三四五六七八九十\d]+\s*[行列页段项])|(?:上|下|前|后)一?[页行列段项]"
+    r"|(?:按|参考|沿用|基于|根据)(?:刚才|上面|之前|上一版|原来的|同样|这个|这份|上传的|原有的)"
+    r"|(?:还是|再|重新|继续)(?:改|调整|删除|加上|分析|整理|补充|生成|输出|做)"
+    r"|有修改的地方|已经改了|改为|改成)"
 )
 SOURCE_FIELDS = (
     "trace_id", "session_id", "res.user.name", "start_time", "input_value",
@@ -88,6 +96,41 @@ def extract_body(raw: str) -> tuple[str, str]:
     return unicodedata.normalize("NFKC", body), ""
 
 
+def apply_session_context(requests: list[Request], taxonomy: Taxonomy) -> None:
+    def session_key(request: Request) -> tuple[str, str]:
+        return request.user_name, request.session_id
+
+    followup_traces = {
+        request.trace_id for request in requests
+        if request.session_id and request.category == taxonomy.fallback
+        and FOLLOWUP.match(request.features)
+    }
+    sessions = {
+        session_key(request) for request in requests if request.trace_id in followup_traces
+    }
+    timeline = []
+    for request in requests:
+        if session_key(request) in sessions:
+            try:
+                moment = datetime.fromisoformat(request.start_time)
+            except ValueError:
+                continue
+            if moment.tzinfo is not None:
+                moment = moment.astimezone(timezone.utc).replace(tzinfo=None)
+            timeline.append((moment, request))
+
+    timeline.sort(key=lambda item: item[0])
+    last_action: dict[tuple[str, str], tuple[datetime, str]] = {}
+    for moment, request in timeline:
+        key = session_key(request)
+        if request.trace_id in followup_traces:
+            prior = last_action.get(key)
+            if prior and timedelta(0) < moment - prior[0] <= timedelta(hours=2):
+                request.category = prior[1]
+        elif taxonomy.has_action(request.category, request.features):
+            last_action[key] = moment, request.category
+
+
 def collect(
     source: Path, spool: BinaryIO, taxonomy: Taxonomy
 ) -> tuple[list[Request], Counter[str], int]:
@@ -132,6 +175,8 @@ def collect(
             content = template or body
             if not content and skill:
                 content = f"技能 {skill}"
+            elif not content:
+                category, content = taxonomy.attachment_category, "提交附件"
             if len(raw) > 32767:
                 raise ValueError(f"输入 CSV 第 {rows.line_num} 行的 input_value 超出 Excel 单元格长度")
             encoded = raw.encode("utf-8")
@@ -160,4 +205,5 @@ def collect(
             request.is_root == old.is_root and request.start_time < old.start_time
         ):
             requests[previous] = request
+    apply_session_context(requests, taxonomy)
     return requests, counts, total
