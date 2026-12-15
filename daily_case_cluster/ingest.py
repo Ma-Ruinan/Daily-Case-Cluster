@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import BinaryIO
 
-from .taxonomy import Taxonomy
+from .taxonomy import DIRECT_MATCH_SCORE, Taxonomy
 
 
 SYSTEM_RESUME = (
@@ -38,7 +38,7 @@ FOLLOWUP = re.compile(
     r"^(?:请|帮我|麻烦)?(?:把|将)?(?:这(?:个|里|一[行列项处段页])|那(?:个|里|一[行列项处段页])"
     r"|(?:第\s*[一二三四五六七八九十\d]+\s*[行列页段项])|(?:上|下|前|后)一?[页行列段项]"
     r"|(?:按|参考|沿用|基于|根据)(?:刚才|上面|之前|上一版|原来的|同样|这个|这份|上传的|原有的)"
-    r"|(?:还是|再|重新|继续)(?:改|调整|删除|加上|分析|整理|补充|生成|输出|做)"
+    r"|(?:还是|再|重新|继续)(?:改|调整|删除|加上|分析|整理|补充|生成|输出|做|查询|检索|检查)"
     r"|有修改的地方|已经改了|改为|改成)"
 )
 SOURCE_FIELDS = (
@@ -59,6 +59,7 @@ class Request:
     features: str
     offset: int
     size: int
+    category_score: int = 0
 
 
 def filter_reason(row: dict[str, str], raw: str, is_root: bool) -> str | None:
@@ -171,12 +172,13 @@ def collect(
                         existing.message_id = message_id
                     continue
                 message_id = message_id or existing.message_id
-            category, template = taxonomy.classify(body, skill)
+            category, template, category_score = taxonomy.classify(body, skill)
             content = template or body
             if not content and skill:
                 content = f"技能 {skill}"
             elif not content:
                 category, content = taxonomy.attachment_category, "提交附件"
+                category_score = DIRECT_MATCH_SCORE
             if len(raw) > 32767:
                 raise ValueError(f"输入 CSV 第 {rows.line_num} 行的 input_value 超出 Excel 单元格长度")
             encoded = raw.encode("utf-8")
@@ -185,7 +187,7 @@ def collect(
             features = content if len(content) <= 760 else content[:540] + "\n" + content[-220:]
             traces[trace_id] = Request(
                 trace_id, row["session_id"], row["res.user.name"], row["start_time"],
-                message_id, is_root, category, features, offset, len(encoded),
+                message_id, is_root, category, features, offset, len(encoded), category_score,
             )
 
     requests: list[Request] = []
@@ -209,5 +211,5 @@ def collect(
     apply_session_context(requests, taxonomy)
     for request in requests:
         if request.category == taxonomy.fallback:
-            request.category = taxonomy.classify_secondary(request.features)
+            request.category, request.category_score = taxonomy.classify_secondary(request.features)
     return requests, counts, total

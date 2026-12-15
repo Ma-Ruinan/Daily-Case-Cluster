@@ -8,7 +8,10 @@ from .clustering import cluster_category
 from .ingest import Request
 
 
-DETAIL_COLUMNS = ("trace_id", "session_id", "res.user.name", "请求时间", "input_value", "簇 ID")
+DETAIL_COLUMNS = (
+    "trace_id", "session_id", "res.user.name", "请求时间", "input_value", "簇 ID",
+    "类别规则分", "簇中心距离",
+)
 EXCEL_DATA_ROWS = 1_048_575
 
 
@@ -38,6 +41,7 @@ def write_workbook(
         )
         percent = workbook.add_format({"num_format": "0.00%"})
         count = workbook.add_format({"num_format": "#,##0"})
+        distance_format = workbook.add_format({"num_format": "0.0000"})
         summary = workbook.add_worksheet("总览")
         summary.set_column("A:A", 34)
         summary.set_column("B:C", 16)
@@ -75,6 +79,7 @@ def write_workbook(
             sheet.set_column("D:D", 32)
             sheet.set_column("E:E", 96)
             sheet.set_column("F:F", 10)
+            sheet.set_column("G:H", 14)
             sheet.set_default_row(17)
             sheet.set_row(0, 24)
             sheet.write_row(0, 0, DETAIL_COLUMNS, header)
@@ -82,10 +87,12 @@ def write_workbook(
             if group:
                 sheet.autofilter(0, 0, len(group), len(DETAIL_COLUMNS) - 1)
             print(f"写入 {name}（{len(group):,}）", flush=True)
-            for row, (cluster, request) in enumerate(cluster_category(group), start=1):
+            for row, (cluster, request, distance) in enumerate(cluster_category(group), start=1):
                 spool.seek(request.offset)
                 raw = spool.read(request.size).decode("utf-8")
                 values = (request.trace_id, request.session_id, request.user_name, request.start_time, raw)
                 for column, value in enumerate(values):
                     sheet.write_string(row, column, value)
                 sheet.write_number(row, 5, cluster)
+                sheet.write_number(row, 6, request.category_score)
+                sheet.write_number(row, 7, distance, distance_format)

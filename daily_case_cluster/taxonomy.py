@@ -6,6 +6,13 @@ from importlib.resources import files
 from pathlib import Path
 
 
+DIRECT_MATCH_SCORE = 15
+
+
+def position_bonus(first: int) -> int:
+    return 3 if first < 24 else 1 if first < 120 else 0
+
+
 @dataclass(frozen=True, slots=True)
 class Category:
     name: str
@@ -69,30 +76,30 @@ class Taxonomy:
         entry = self.by_name[category]
         return any(pattern.search(body) for pattern in (*entry.rules, *entry.priority))
 
-    def classify_secondary(self, body: str) -> str:
-        return next(
-            (name for name, patterns in self.secondary_rules
-             if any(pattern.search(body) for pattern in patterns)),
-            self.fallback,
-        )
+    def classify_secondary(self, body: str) -> tuple[str, int]:
+        for name, patterns in self.secondary_rules:
+            matches = [match.start() for pattern in patterns if (match := pattern.search(body))]
+            if matches:
+                return name, min(len(matches), 2) + position_bonus(min(matches))
+        return self.fallback, 0
 
-    def classify(self, body: str, skill: str) -> tuple[str, str | None]:
-        """Return the category and a feature override for recognized templates."""
+    def classify(self, body: str, skill: str) -> tuple[str, str | None, int]:
+        """Return the selected category, optional feature override and rule score."""
         if skill in self.skills:
-            return self.skills[skill], skill
+            return self.skills[skill], skill, DIRECT_MATCH_SCORE
         for template in self.templates:
             if template.pattern.match(body):
                 title = next(
                     (name for phrase, name in template.kinds.items() if phrase in body[:240]),
                     None,
                 )
-                return template.category, title
+                return template.category, title, DIRECT_MATCH_SCORE
 
         for category in self.categories:
             if category.exact and category.exact.fullmatch(body):
-                return category.name, None
+                return category.name, None, DIRECT_MATCH_SCORE
             if any(pattern.search(body[:160]) for pattern in category.priority):
-                return category.name, None
+                return category.name, None, DIRECT_MATCH_SCORE
 
         # Strong action and object patterns count more than topical words.
         focus = body if len(body) <= 760 else body[:540] + "\n" + body[-220:]
@@ -104,8 +111,7 @@ class Taxonomy:
             if not strong and not weak:
                 continue
             first = min(strong or weak)
-            proximity = 3 if first < 24 else 1 if first < 120 else 0
-            score = (7 if strong else 0) + min(len(strong), 2) + min(len(weak), 2) + proximity
+            score = (7 if strong else 0) + min(len(strong), 2) + min(len(weak), 2) + position_bonus(first)
             if (score, -first) > best:
                 selected, best = category.name, (score, -first)
-        return selected, None
+        return selected, None, best[0]

@@ -49,7 +49,9 @@ def closest(rows: np.ndarray, centers: np.ndarray) -> np.ndarray:
     return (rows @ centers.T - np.sum(centers ** 2, axis=1) * 0.5).argmax(axis=1)
 
 
-def weighted_kmeans(vectors: np.ndarray, weights: np.ndarray, limit: int) -> np.ndarray:
+def weighted_kmeans(
+    vectors: np.ndarray, weights: np.ndarray, limit: int
+) -> tuple[np.ndarray, np.ndarray]:
     rng = np.random.default_rng(1210)
     training_size = min(len(vectors), max(4096, limit * 80))
     if training_size < len(vectors):
@@ -82,12 +84,17 @@ def weighted_kmeans(vectors: np.ndarray, weights: np.ndarray, limit: int) -> np.
             np.add.at(sums, labels, weighted_vectors)
             present = mass > 0
             centers[present] = sums[present] / mass[present, None]
-        return np.concatenate(
-            [closest(vectors[start:start + 4096], centers) for start in range(0, len(vectors), 4096)]
-        )
+        labels = np.empty(len(vectors), dtype=int)
+        distances = np.empty(len(vectors), dtype=np.float32)
+        for start in range(0, len(vectors), 4096):
+            block = slice(start, start + 4096)
+            rows = vectors[block]
+            labels[block] = closest(rows, centers)
+            distances[block] = np.linalg.norm(rows - centers[labels[block]], axis=1)
+        return labels, distances
 
 
-def cluster_category(requests: list[Request]) -> list[tuple[int, Request]]:
+def cluster_category(requests: list[Request]) -> list[tuple[int, Request, float]]:
     """Cluster unique normalized prompts, then restore every original request."""
     templates: dict[str, list[Request]] = defaultdict(list)
     for request in requests:
@@ -95,22 +102,25 @@ def cluster_category(requests: list[Request]) -> list[tuple[int, Request]]:
     if not templates:
         return []
     if len(templates) == 1:
-        groups = list(templates.values())
+        return [
+            (1, request, 0.0)
+            for request in sorted(requests, key=lambda record: (record.start_time, record.trace_id))
+        ]
     else:
         # The number of presentation groups grows with the variety of the category.
         limit = min(len(templates), 80, max(2, round(math.sqrt(len(templates) / 2))))
         weights = np.array(
             [min(3.0, 1.0 + math.log(len(group)) / 3) for group in templates.values()], dtype=np.float64
         )
-        labels = weighted_kmeans(text_vectors(templates), weights, limit)
-        assigned: dict[int, list[Request]] = defaultdict(list)
-        for members, label in zip(templates.values(), labels):
-            assigned[int(label)].extend(members)
+        labels, distances = weighted_kmeans(text_vectors(templates), weights, limit)
+        assigned: dict[int, list[tuple[Request, float]]] = defaultdict(list)
+        for members, label, distance in zip(templates.values(), labels, distances, strict=True):
+            assigned[int(label)].extend((request, float(distance)) for request in members)
         groups = list(assigned.values())
     # Number clusters within each sheet, largest first.
-    groups.sort(key=lambda group: (-len(group), min(request.trace_id for request in group)))
+    groups.sort(key=lambda group: (-len(group), min(request.trace_id for request, _ in group)))
     return [
-        (number, request)
+        (number, request, distance)
         for number, group in enumerate(groups, start=1)
-        for request in sorted(group, key=lambda record: (record.start_time, record.trace_id))
+        for request, distance in sorted(group, key=lambda item: (item[0].start_time, item[0].trace_id))
     ]
