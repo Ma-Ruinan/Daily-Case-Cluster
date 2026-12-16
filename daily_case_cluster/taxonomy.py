@@ -13,6 +13,11 @@ def position_bonus(first: int) -> int:
     return 3 if first < 24 else 1 if first < 120 else 0
 
 
+def secondary_score(patterns: tuple[re.Pattern, ...], body: str) -> int:
+    matches = [match.start() for pattern in patterns if (match := pattern.search(body))]
+    return min(len(matches), 2) + position_bonus(min(matches)) if matches else 0
+
+
 @dataclass(frozen=True, slots=True)
 class Category:
     name: str
@@ -20,6 +25,15 @@ class Category:
     rules: tuple[re.Pattern, ...]
     signals: tuple[re.Pattern, ...]
     exact: re.Pattern | None
+
+    def match_score(self, body: str) -> tuple[int, int]:
+        strong = [match.start() for rule in self.rules if (match := rule.search(body))]
+        weak = [match.start() for signal in self.signals if (match := signal.search(body))]
+        if not strong and not weak:
+            return 0, 0
+        first = min(strong or weak)
+        score = (7 if strong else 0) + min(len(strong), 2) + min(len(weak), 2) + position_bonus(first)
+        return score, -first
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,12 +92,22 @@ class Taxonomy:
 
     def classify_secondary(self, body: str) -> tuple[str, int]:
         for name, patterns in self.secondary_rules:
-            matches = [match.start() for pattern in patterns if (match := pattern.search(body))]
-            if matches:
-                return name, min(len(matches), 2) + position_bonus(min(matches))
+            if score := secondary_score(patterns, body):
+                return name, score
         return self.fallback, 0
 
-    def classify(self, body: str, skill: str) -> tuple[str, str | None, int]:
+    def score_for_category(self, category: str, body: str) -> int:
+        score, _ = self.by_name[category].match_score(body)
+        if score:
+            return score
+        for name, patterns in self.secondary_rules:
+            if name == category and (score := secondary_score(patterns, body)):
+                return score
+        return 0
+
+    def classify(
+        self, body: str, skill: str, *, candidates: dict[str, int] | None = None,
+    ) -> tuple[str, str | None, int]:
         """Return the selected category, optional feature override and rule score."""
         if skill in self.skills:
             return self.skills[skill], skill, DIRECT_MATCH_SCORE
@@ -106,12 +130,9 @@ class Taxonomy:
         best = (0, 0)
         selected = self.fallback
         for category in self.categories:
-            strong = [match.start() for rule in category.rules if (match := rule.search(focus))]
-            weak = [match.start() for signal in category.signals if (match := signal.search(focus))]
-            if not strong and not weak:
-                continue
-            first = min(strong or weak)
-            score = (7 if strong else 0) + min(len(strong), 2) + min(len(weak), 2) + position_bonus(first)
-            if (score, -first) > best:
-                selected, best = category.name, (score, -first)
+            rank = category.match_score(focus)
+            if candidates is not None and rank[0]:
+                candidates[category.name] = rank[0]
+            if rank > best:
+                selected, best = category.name, rank
         return selected, None, best[0]

@@ -60,6 +60,7 @@ class Request:
     offset: int
     size: int
     category_score: int = 0
+    close_candidates: bool = False
 
 
 def filter_reason(row: dict[str, str], raw: str, is_root: bool) -> str | None:
@@ -133,7 +134,7 @@ def apply_session_context(requests: list[Request], taxonomy: Taxonomy) -> None:
 
 
 def collect(
-    source: Path, spool: BinaryIO, taxonomy: Taxonomy
+    source: Path, spool: BinaryIO, taxonomy: Taxonomy, *, track_uncertainty: bool = False,
 ) -> tuple[list[Request], Counter[str], int]:
     csv.field_size_limit(16 * 1024 * 1024)
     traces: dict[str, Request] = {}
@@ -172,7 +173,10 @@ def collect(
                         existing.message_id = message_id
                     continue
                 message_id = message_id or existing.message_id
-            category, template, category_score = taxonomy.classify(body, skill)
+            candidates = {} if track_uncertainty else None
+            category, template, category_score = taxonomy.classify(body, skill, candidates=candidates)
+            ranks = sorted(candidates.values(), reverse=True) if candidates else []
+            close_candidates = len(ranks) > 1 and ranks[1] >= 8 and ranks[0] - ranks[1] <= 2
             content = template or body
             if not content and skill:
                 content = f"技能 {skill}"
@@ -188,6 +192,7 @@ def collect(
             traces[trace_id] = Request(
                 trace_id, row["session_id"], row["res.user.name"], row["start_time"],
                 message_id, is_root, category, features, offset, len(encoded), category_score,
+                close_candidates,
             )
 
     requests: list[Request] = []
