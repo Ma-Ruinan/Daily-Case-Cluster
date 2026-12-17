@@ -1,7 +1,7 @@
 import json
 import os
 import re
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -15,6 +15,7 @@ from .taxonomy import DIRECT_MATCH_SCORE, Taxonomy
 
 
 BATCH_SIZE = 10
+WEAK_RULE_MAX_SCORE = 5
 SENSITIVE = re.compile(
     r"(?i)\b(?:authorization|bearer|cookie|token|api[_ -]?key|secret|password)"
     r"\s*[:=：]?\s*[^\s，。；,]{4,}"
@@ -70,6 +71,42 @@ class ReviewInput:
     text: str
     context: str
     rule_category: str
+
+
+def select_reviews(
+    grouped: dict[ReviewInput, list[Request]], target_rows: int, max_reviews: int | None,
+) -> list[ReviewInput]:
+    ranked = sorted(grouped, key=lambda item: (-len(grouped[item]), not item.context))
+    priority = {item: index for index, item in enumerate(ranked)}
+    counts = {}
+    for item in ranked:
+        weak = sum(row.category_score <= WEAK_RULE_MAX_SCORE for row in grouped[item])
+        counts[item] = (weak, len(grouped[item]) - weak)
+
+    # A group can contain both kinds of candidate. Count its coverage in each.
+    eligible = [sum(count[kind] for count in counts.values()) for kind in range(2)]
+    queues = [deque(item for item in ranked if counts[item][kind]) for kind in range(2)]
+    covered = [0, 0]
+    selected = {}
+    while max_reviews is None or len(selected) < max_reviews:
+        represented = all(covered[kind] or not eligible[kind] for kind in range(2))
+        if sum(covered) >= target_rows and represented:
+            break
+        choices = []
+        for kind, queue in enumerate(queues):
+            while queue and queue[0] in selected:
+                queue.popleft()
+            if queue:
+                choices.append((covered[kind] / eligible[kind], priority[queue[0]], kind))
+        if not choices:
+            break
+        _, _, kind = min(choices)
+        item = queues[kind].popleft()
+        selected[item] = None
+        weak, close = counts[item]
+        covered[0] += weak
+        covered[1] += close
+    return list(selected)
 
 
 def excerpt(text: str, limit: int) -> str:
@@ -141,10 +178,13 @@ def evidence_points(
 
 
 class LLMReviewer:
-    def __init__(self, taxonomy: Taxonomy, max_reviews: int, workers: int) -> None:
+    def __init__(
+        self, taxonomy: Taxonomy, max_reviews: int | None, workers: int, *, review_percent: int = 50,
+    ) -> None:
         self.taxonomy = taxonomy
         self.max_reviews = max_reviews
         self.workers = workers
+        self.review_percent = review_percent
         self.key = os.environ.get("DAILY_CASE_CLUSTER_LLM_API_KEY", "").strip()
         self.model = os.environ.get("DAILY_CASE_CLUSTER_LLM_MODEL", "").strip()
         self.no_think = os.environ.get("DAILY_CASE_CLUSTER_LLM_NO_THINK") == "1"
@@ -175,7 +215,7 @@ class LLMReviewer:
         pending = [
             request for request in requests
             if request.category_score != DIRECT_MATCH_SCORE
-            and (request.category_score <= 5 or request.close_candidates)
+            and (request.category_score <= WEAK_RULE_MAX_SCORE or request.close_candidates)
             and len(MEANINGFUL.findall(request.features[:120])) >= 2
         ]
         followups = {row.trace_id for row in pending if row.session_id and FOLLOWUP.match(row.features)}
@@ -185,15 +225,20 @@ class LLMReviewer:
             text = excerpt(request.features, 410)
             context = contexts.get(request.trace_id, "")
             grouped[ReviewInput(text, context, request.category)].append(request)
-        selected = sorted(
-            grouped, key=lambda item: (-len(grouped[item]), not bool(item.context))
-        )[:self.max_reviews]
+        target_rows = (len(pending) * self.review_percent + 99) // 100
+        selected = select_reviews(grouped, target_rows, self.max_reviews)
         stats = Counter(
-            eligible_rows=len(pending), eligible_unique=len(grouped), selected_unique=len(selected),
+            eligible_rows=len(pending), eligible_unique=len(grouped), target_rows=target_rows,
+            selected_unique=len(selected),
             selected_rows=sum(len(grouped[item]) for item in selected),
         )
         batches = [selected[index:index + BATCH_SIZE] for index in range(0, len(selected), BATCH_SIZE)]
-        print(f"LLM 候选 {len(pending):,} 条，选取 {len(selected):,} 种请求，覆盖 {stats['selected_rows']:,} 条", flush=True)
+        coverage = stats["selected_rows"] / len(pending) if pending else 0
+        print(
+            f"LLM 候选 {len(pending):,} 条，目标覆盖 {target_rows:,} 条（{self.review_percent}%），"
+            f"送审 {len(selected):,} 组，实际覆盖 {stats['selected_rows']:,} 条（{coverage:.1%}）",
+            flush=True,
+        )
         with ThreadPoolExecutor(max_workers=self.workers) as executor:
             for number, (batch, result) in enumerate(zip(batches, executor.map(self.review, batches), strict=True), 1):
                 if result is None:

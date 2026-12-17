@@ -25,7 +25,11 @@ error_spans.csv 不参与用户意图聚类。输出的请求时间取自入选�
 
 ### 可选 LLM 复核
 
-默认运行规则分类。使用 --use-llm 启用复核，环境变量 DAILY_CASE_CLUSTER_LLM_BASE_URL、DAILY_CASE_CLUSTER_LLM_MODEL 和 DAILY_CASE_CLUSTER_LLM_API_KEY 分别提供接口、模型和密钥。支持 chat_template_kwargs 的推理模型可以通过 DAILY_CASE_CLUSTER_LLM_NO_THINK=1 关闭推理输出。直接匹配的请求由规则处理。规则证据弱、上下文承接或两个强规则候选接近时可以进入复核。相同的脱敏文本、前文和规则类别合并成一个请求，优先复核覆盖记录较多的请求。--llm-max-reviews 控制每次运行的复核预算，默认 120 种。接口失败、模型弃权或原文证据校验失败时沿用规则结果。运行日志会显示送审、采用和改判数量。
+默认运行规则分类。使用 --use-llm 启用复核，环境变量 DAILY_CASE_CLUSTER_LLM_BASE_URL、DAILY_CASE_CLUSTER_LLM_MODEL 和 DAILY_CASE_CLUSTER_LLM_API_KEY 分别提供接口、模型和密钥。支持 chat_template_kwargs 的推理模型可以通过 DAILY_CASE_CLUSTER_LLM_NO_THINK=1 关闭推理输出。直接匹配的请求由规则处理。规则证据弱、上下文承接或两个强规则候选接近时可以进入复核。
+
+默认按候选记录数设置 50% 的送审目标，向上取整。脱敏正文、前文和规则类别相同的记录合为一组。送审时优先补足覆盖率较低的候选类型（规则低分或主规则前两名接近），在同一类型中优先选择覆盖记录较多的组。整组送审和覆盖两种类型均可能使实际比例超过目标。
+
+使用 --llm-review-percent 可设置 1 到 100 的整数百分比。使用 --llm-max-reviews 可另设送审组数硬上限，默认不限制组数。触及上限时，实际覆盖率可能低于目标。接口失败、模型弃权或原文证据校验失败时沿用规则结果。运行日志会显示目标覆盖、实际送审、采用和改判数量。
 
 ## Excel
 

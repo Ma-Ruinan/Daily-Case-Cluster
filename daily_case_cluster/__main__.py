@@ -13,7 +13,8 @@ from .workbook import write_workbook
 
 def run(
     input_path: Path, output: Path | None, config: Path | None, *,
-    use_llm: bool = False, llm_max_reviews: int = 120, llm_workers: int = 3,
+    use_llm: bool = False, llm_max_reviews: int | None = None, llm_workers: int = 3,
+    llm_review_percent: int = 50,
 ) -> Path:
     input_path = input_path.resolve(strict=True)
     source = input_path / "input_values1.csv" if input_path.is_dir() else input_path
@@ -33,9 +34,13 @@ def run(
     reviewer = None
     if use_llm:
         from .llm_review import LLMReviewer
-        if llm_max_reviews < 1 or llm_workers < 1:
+        if not 1 <= llm_review_percent <= 100:
+            raise ValueError("LLM 送审比例应为 1 到 100 之间的整数")
+        if (llm_max_reviews is not None and llm_max_reviews < 1) or llm_workers < 1:
             raise ValueError("LLM 复核上限和并发数应为正整数")
-        reviewer = LLMReviewer(taxonomy, llm_max_reviews, llm_workers)
+        reviewer = LLMReviewer(
+            taxonomy, llm_max_reviews, llm_workers, review_percent=llm_review_percent,
+        )
     destination.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=destination.parent, prefix=".daily-cluster-") as scratch:
         stage = Path(scratch) / destination.name
@@ -62,13 +67,15 @@ def main() -> int:
     parser.add_argument("--output", type=Path, metavar="XLSX", help="默认写回输入 CSV 所在目录")
     parser.add_argument("--config", type=Path, metavar="JSON", help="自定义类别配置")
     parser.add_argument("--use-llm", action=argparse.BooleanOptionalAction, default=False, help="启用 LLM 复核不确定请求")
-    parser.add_argument("--llm-max-reviews", type=int, default=120, help="单次运行最多复核的不同请求数")
+    parser.add_argument("--llm-review-percent", type=int, default=50, help="目标送审比例，按候选记录数计算（默认 50）")
+    parser.add_argument("--llm-max-reviews", type=int, help="可选的单次送审组数硬上限")
     parser.add_argument("--llm-workers", type=int, default=3, help="LLM 复核并发批次数")
     args = parser.parse_args()
     try:
         destination = run(
             args.input, args.output, args.config, use_llm=args.use_llm,
             llm_max_reviews=args.llm_max_reviews, llm_workers=args.llm_workers,
+            llm_review_percent=args.llm_review_percent,
         )
     except (OSError, ValueError, KeyError, csv.Error, re.error) as error:
         print(str(error), file=sys.stderr)
